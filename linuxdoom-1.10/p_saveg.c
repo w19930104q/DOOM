@@ -32,6 +32,8 @@ rcsid[] = "$Id: p_tick.c,v 1.4 1997/02/03 16:47:55 b1 Exp $";
 #include "doomstat.h"
 #include "r_state.h"
 
+#define MAXSAVEMOBJS 2048
+
 byte*		save_p;
 
 
@@ -225,6 +227,16 @@ typedef enum
 } thinkerclass_t;
 
 
+// Saved-mobj tables for target resolution
+static mobj_t* saved_mobj_ptrs[MAXSAVEMOBJS];
+static int saved_mobj_count;
+static int saved_mobj_target_idx[MAXSAVEMOBJS];
+static int saved_mobj_tracer_idx[MAXSAVEMOBJS];
+static mobj_t* loaded_mobj_ptrs[MAXSAVEMOBJS];
+static int loaded_mobj_count;
+
+
+
 
 //
 // P_ArchiveThinkers
@@ -233,12 +245,54 @@ void P_ArchiveThinkers (void)
 {
     thinker_t*		th;
     mobj_t*		mobj;
-	
-    // save off the current thinkers
+    int			i;
+    int			mobj_idx;
+
+    // First pass: build pointer-to-index mapping
+    saved_mobj_count = 0;
     for (th = thinkercap.next ; th != &thinkercap ; th=th->next)
     {
 	if (th->function.acp1 == (actionf_p1)P_MobjThinker)
 	{
+	    if (saved_mobj_count >= MAXSAVEMOBJS)
+		I_Error ("P_ArchiveThinkers: too many mobjs");
+	    saved_mobj_ptrs[saved_mobj_count] = (mobj_t *)th;
+	    saved_mobj_count++;
+	}
+    }
+
+    // Second pass: save mobjs normally, record target/tracer indices
+    mobj_idx = 0;
+    for (th = thinkercap.next ; th != &thinkercap ; th=th->next)
+    {
+	if (th->function.acp1 == (actionf_p1)P_MobjThinker)
+	{
+	    mobj = (mobj_t *)th;
+
+	    // Record target index (1-based, 0 = none)
+	    if (mobj->target)
+	    {
+		for (i = 0; i < saved_mobj_count; i++)
+		    if (saved_mobj_ptrs[i] == mobj->target)
+			break;
+		saved_mobj_target_idx[mobj_idx] = (i < saved_mobj_count ? i + 1 : 0);
+	    }
+	    else
+		saved_mobj_target_idx[mobj_idx] = 0;
+
+	    // Record tracer index
+	    if (mobj->tracer)
+	    {
+		for (i = 0; i < saved_mobj_count; i++)
+		    if (saved_mobj_ptrs[i] == mobj->tracer)
+			break;
+		saved_mobj_tracer_idx[mobj_idx] = (i < saved_mobj_count ? i + 1 : 0);
+	    }
+	    else
+		saved_mobj_tracer_idx[mobj_idx] = 0;
+
+	    mobj_idx++;
+
 	    *save_p++ = tc_mobj;
 	    PADSAVEP();
 	    mobj = (mobj_t *)save_p;
@@ -285,6 +339,8 @@ void P_UnArchiveThinkers (void)
     }
     P_InitThinkers ();
 	
+    loaded_mobj_count = 0;
+
     // read in saved thinkers
     while (1)
     {
@@ -301,15 +357,19 @@ void P_UnArchiveThinkers (void)
 	    save_p += sizeof(*mobj);
 	    mobj->state = &states[(int)mobj->state];
 	    mobj->target = NULL;
+	    mobj->tracer = NULL;
 	    if (mobj->player)
 	    {
 		mobj->player = &players[(int)mobj->player-1];
 		mobj->player->mo = mobj;
 	    }
-	    P_SetThingPosition (mobj);
+	    // Store in static array for later target resolution
+	    if (loaded_mobj_count < MAXSAVEMOBJS)
+		loaded_mobj_ptrs[loaded_mobj_count++] = mobj;
 	    mobj->info = &mobjinfo[mobj->type];
 	    mobj->floorz = mobj->subsector->sector->floorheight;
 	    mobj->ceilingz = mobj->subsector->sector->ceilingheight;
+	    P_SetThingPosition (mobj);
 	    mobj->thinker.function.acp1 = (actionf_p1)P_MobjThinker;
 	    P_AddThinker (&mobj->thinker);
 	    break;
@@ -335,6 +395,7 @@ enum
     tc_flash,
     tc_strobe,
     tc_glow,
+    tc_mobjtargets,
     tc_endspecials
 
 } specials_e;	
@@ -463,6 +524,23 @@ void P_ArchiveSpecials (void)
 	}
     }
 	
+    // Save target/tracer fixup table for mobj identity restoration.
+    // Format: for each saved mobj (in order), write target_idx and tracer_idx
+    // as two ints.  Index is 1-based, 0 means none.
+    if (saved_mobj_count > 0)
+    {
+	int mi;
+	*save_p++ = tc_mobjtargets;
+	PADSAVEP();
+	for (mi = 0; mi < saved_mobj_count; mi++)
+	{
+	    *((int *)save_p) = saved_mobj_target_idx[mi];
+	    save_p += sizeof(int);
+	    *((int *)save_p) = saved_mobj_tracer_idx[mi];
+	    save_p += sizeof(int);
+	}
+    }
+
     // add a terminating marker
     *save_p++ = tc_endspecials;	
 
@@ -482,6 +560,15 @@ void P_UnArchiveSpecials (void)
     lightflash_t*	flash;
     strobe_t*		strobe;
     glow_t*		glow;
+    int			i;
+    int			mi;
+
+    // Clear active ceiling/plat arrays to prevent stale entries
+    // from P_SpawnSpecials or previous load cycles causing duplication.
+    for (i = 0; i < MAXCEILINGS; i++)
+	activeceilings[i] = NULL;
+    for (i = 0; i < MAXPLATS; i++)
+	activeplats[i] = NULL;
 	
 	
     // read in saved thinkers
@@ -492,6 +579,28 @@ void P_UnArchiveSpecials (void)
 	{
 	  case tc_endspecials:
 	    return;	// end of list
+
+	  case tc_mobjtargets:
+	    // Target/tracer fixup table.
+	    // Resolve mobj->target and mobj->tracer using the
+	    // 1-based indices stored here.
+	    PADSAVEP();
+	    for (mi = 0; mi < loaded_mobj_count; mi++)
+	    {
+		int tidx = *((int *)save_p);
+		save_p += sizeof(int);
+		int tridx = *((int *)save_p);
+		save_p += sizeof(int);
+
+		if (tidx > 0 && tidx <= loaded_mobj_count
+		    && loaded_mobj_ptrs[tidx-1])
+		    loaded_mobj_ptrs[mi]->target = loaded_mobj_ptrs[tidx-1];
+
+		if (tridx > 0 && tridx <= loaded_mobj_count
+		    && loaded_mobj_ptrs[tridx-1])
+		    loaded_mobj_ptrs[mi]->tracer = loaded_mobj_ptrs[tridx-1];
+	    }
+	    break;
 			
 	  case tc_ceiling:
 	    PADSAVEP();
@@ -499,6 +608,8 @@ void P_UnArchiveSpecials (void)
 	    memcpy (ceiling, save_p, sizeof(*ceiling));
 	    save_p += sizeof(*ceiling);
 	    ceiling->sector = &sectors[(int)ceiling->sector];
+	    if (ceiling->sector->specialdata)
+		ceiling->sector->specialdata = NULL;
 	    ceiling->sector->specialdata = ceiling;
 
 	    if (ceiling->thinker.function.acp1)
@@ -514,6 +625,8 @@ void P_UnArchiveSpecials (void)
 	    memcpy (door, save_p, sizeof(*door));
 	    save_p += sizeof(*door);
 	    door->sector = &sectors[(int)door->sector];
+	    if (door->sector->specialdata)
+		door->sector->specialdata = NULL;
 	    door->sector->specialdata = door;
 	    door->thinker.function.acp1 = (actionf_p1)T_VerticalDoor;
 	    P_AddThinker (&door->thinker);
@@ -525,6 +638,8 @@ void P_UnArchiveSpecials (void)
 	    memcpy (floor, save_p, sizeof(*floor));
 	    save_p += sizeof(*floor);
 	    floor->sector = &sectors[(int)floor->sector];
+	    if (floor->sector->specialdata)
+		floor->sector->specialdata = NULL;
 	    floor->sector->specialdata = floor;
 	    floor->thinker.function.acp1 = (actionf_p1)T_MoveFloor;
 	    P_AddThinker (&floor->thinker);
@@ -536,6 +651,8 @@ void P_UnArchiveSpecials (void)
 	    memcpy (plat, save_p, sizeof(*plat));
 	    save_p += sizeof(*plat);
 	    plat->sector = &sectors[(int)plat->sector];
+	    if (plat->sector->specialdata)
+		plat->sector->specialdata = NULL;
 	    plat->sector->specialdata = plat;
 
 	    if (plat->thinker.function.acp1)
@@ -551,6 +668,9 @@ void P_UnArchiveSpecials (void)
 	    memcpy (flash, save_p, sizeof(*flash));
 	    save_p += sizeof(*flash);
 	    flash->sector = &sectors[(int)flash->sector];
+	    if (flash->sector->specialdata)
+		flash->sector->specialdata = NULL;
+	    flash->sector->specialdata = flash;
 	    flash->thinker.function.acp1 = (actionf_p1)T_LightFlash;
 	    P_AddThinker (&flash->thinker);
 	    break;
@@ -561,6 +681,9 @@ void P_UnArchiveSpecials (void)
 	    memcpy (strobe, save_p, sizeof(*strobe));
 	    save_p += sizeof(*strobe);
 	    strobe->sector = &sectors[(int)strobe->sector];
+	    if (strobe->sector->specialdata)
+		strobe->sector->specialdata = NULL;
+	    strobe->sector->specialdata = strobe;
 	    strobe->thinker.function.acp1 = (actionf_p1)T_StrobeFlash;
 	    P_AddThinker (&strobe->thinker);
 	    break;
@@ -571,6 +694,9 @@ void P_UnArchiveSpecials (void)
 	    memcpy (glow, save_p, sizeof(*glow));
 	    save_p += sizeof(*glow);
 	    glow->sector = &sectors[(int)glow->sector];
+	    if (glow->sector->specialdata)
+		glow->sector->specialdata = NULL;
+	    glow->sector->specialdata = glow;
 	    glow->thinker.function.acp1 = (actionf_p1)T_Glow;
 	    P_AddThinker (&glow->thinker);
 	    break;
