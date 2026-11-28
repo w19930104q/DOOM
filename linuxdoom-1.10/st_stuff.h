@@ -33,6 +33,18 @@
 #define ST_WIDTH	SCREENWIDTH
 #define ST_Y		(SCREENHEIGHT - ST_HEIGHT)
 
+// Reference values at SCREEN_MUL=1 for coordinate scaling.
+#define ST_REF_WIDTH		320
+#define ST_REF_HEIGHT		200
+#define ST_REF_Y		(ST_REF_HEIGHT - 32)
+
+// Scale a base X coordinate (designed for 320-wide screen)
+// to the current SCREENWIDTH.
+#define ST_SCALE_X(base_x)	((base_x) * SCREENWIDTH / ST_REF_WIDTH)
+
+// Scale a Y offset (relative to ST_REF_Y) by SCREEN_MUL.
+#define ST_SCALE_Y(base_y)	(ST_Y + ((base_y) - ST_REF_Y) * SCREEN_MUL)
+
 
 //
 // STATUS BAR
