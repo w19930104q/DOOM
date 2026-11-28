@@ -1446,7 +1446,11 @@ boolean M_Responder (event_t* ev)
     }
     
     if (ch == -1)
+    {
+	if (menuactive && ev->type != ev_keyup)
+		return true;
 	return false;
+    }
 
     
     // Save Game string input
@@ -1712,6 +1716,8 @@ boolean M_Responder (event_t* ev)
 	
     }
 
+    if (menuactive)
+	return true;
     return false;
 }
 
