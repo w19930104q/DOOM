@@ -281,6 +281,44 @@ static player_t *plr; // the player represented by an arrow
 static patch_t *marknums[10]; // numbers used for marking by the automap
 static mpoint_t markpoints[AM_NUMMARKPOINTS]; // where the points are
 static int markpointnum = 0; // next point to be assigned
+// Per-map mark storage for preserving marks across level transitions.
+// Max 5 episodes (1-4 + 0), max 33 maps (1-32 + 0).
+#define AM_MAX_EPISODES 5
+#define AM_MAX_MAPS     33
+
+static mpoint_t saved_markpoints[AM_MAX_EPISODES][AM_MAX_MAPS][AM_NUMMARKPOINTS];
+static int      saved_markpointnum[AM_MAX_EPISODES][AM_MAX_MAPS];
+static int      saved_mark_used[AM_MAX_EPISODES][AM_MAX_MAPS];
+
+static void AM_saveMarksForMap(int episode, int map)
+{
+    int i;
+    if (episode < 0 || episode >= AM_MAX_EPISODES) return;
+    if (map < 1 || map >= AM_MAX_MAPS) return;
+    saved_mark_used[episode][map] = 1;
+    saved_markpointnum[episode][map] = markpointnum;
+    for (i = 0; i < AM_NUMMARKPOINTS; i++)
+    {
+        saved_markpoints[episode][map][i].x = markpoints[i].x;
+        saved_markpoints[episode][map][i].y = markpoints[i].y;
+    }
+}
+
+static void AM_restoreMarksForMap(int episode, int map)
+{
+    int i;
+    if (episode < 0 || episode >= AM_MAX_EPISODES) return;
+    if (map < 1 || map >= AM_MAX_MAPS) return;
+    if (!saved_mark_used[episode][map])
+        return;  /* never saved; leave cleared state */
+    markpointnum = saved_markpointnum[episode][map];
+    for (i = 0; i < AM_NUMMARKPOINTS; i++)
+    {
+        markpoints[i].x = saved_markpoints[episode][map][i].x;
+        markpoints[i].y = saved_markpoints[episode][map][i].y;
+    }
+}
+
 
 static int followplayer = 1; // specifies whether to follow the player around
 
@@ -578,7 +616,12 @@ void AM_Start (void)
     stopped = false;
     if (lastlevel != gamemap || lastepisode != gameepisode)
     {
+	/* save marks for the map we are leaving */
+	if (lastlevel != -1)
+	    AM_saveMarksForMap(lastepisode, lastlevel);
 	AM_LevelInit();
+	/* restore marks for the map we are entering */
+	AM_restoreMarksForMap(gameepisode, gamemap);
 	lastlevel = gamemap;
 	lastepisode = gameepisode;
     }
