@@ -122,11 +122,13 @@ void P_ArchiveWorld (void)
 	
     put = (short *)save_p;
     
-    // do sectors
+    // do sectors — save full 32‑bit floor/ceiling heights
     for (i=0, sec = sectors ; i<numsectors ; i++,sec++)
     {
-	*put++ = sec->floorheight >> FRACBITS;
-	*put++ = sec->ceilingheight >> FRACBITS;
+	*put++ = (short)(sec->floorheight >> FRACBITS);
+	*put++ = (short)(sec->floorheight);
+	*put++ = (short)(sec->ceilingheight >> FRACBITS);
+	*put++ = (short)(sec->ceilingheight);
 	*put++ = sec->floorpic;
 	*put++ = sec->ceilingpic;
 	*put++ = sec->lightlevel;
@@ -175,11 +177,15 @@ void P_UnArchiveWorld (void)
 	
     get = (short *)save_p;
     
-    // do sectors
+    // do sectors — restore full 32‑bit floor/ceiling heights
     for (i=0, sec = sectors ; i<numsectors ; i++,sec++)
     {
-	sec->floorheight = *get++ << FRACBITS;
-	sec->ceilingheight = *get++ << FRACBITS;
+	int fh_hi = *get++;
+	int fh_lo = *get++;
+	sec->floorheight = (fh_hi << FRACBITS) | (fh_lo & 0xFFFF);
+	int ch_hi = *get++;
+	int ch_lo = *get++;
+	sec->ceilingheight = (ch_hi << FRACBITS) | (ch_lo & 0xFFFF);
 	sec->floorpic = *get++;
 	sec->ceilingpic = *get++;
 	sec->lightlevel = *get++;
@@ -335,6 +341,7 @@ enum
     tc_flash,
     tc_strobe,
     tc_glow,
+    tc_button,
     tc_endspecials
 
 } specials_e;	
@@ -463,6 +470,25 @@ void P_ArchiveSpecials (void)
 	}
     }
 	
+    // save button list (switch timers)
+    {
+	int		k;
+	for (k = 0; k < MAXBUTTONS; k++)
+	{
+	    if (buttonlist[k].btimer)
+	    {
+		*save_p++ = tc_button;
+		*save_p++ = (byte)(buttonlist[k].line - lines);
+		*save_p++ = (byte)((buttonlist[k].line - lines) >> 8);
+		*save_p++ = (byte)buttonlist[k].where;
+		*save_p++ = (byte)buttonlist[k].btexture;
+		*save_p++ = (byte)(buttonlist[k].btexture >> 8);
+		*save_p++ = (byte)buttonlist[k].btimer;
+		*save_p++ = (byte)(buttonlist[k].btimer >> 8);
+	    }
+	}
+    }
+
     // add a terminating marker
     *save_p++ = tc_endspecials;	
 
@@ -490,6 +516,31 @@ void P_UnArchiveSpecials (void)
 	tclass = *save_p++;
 	switch (tclass)
 	{
+	  case tc_button:
+	    {
+		int linenum = *save_p++;
+		linenum |= (*save_p++) << 8;
+		int where = *save_p++;
+		int btex = *save_p++;
+		btex |= (*save_p++) << 8;
+		int btim = *save_p++;
+		btim |= (*save_p++) << 8;
+		int idx;
+		for (idx = 0; idx < MAXBUTTONS; idx++)
+		{
+		    if (!buttonlist[idx].btimer)
+		    {
+			buttonlist[idx].line = &lines[linenum];
+			buttonlist[idx].where = (bwhere_e)where;
+			buttonlist[idx].btexture = btex;
+			buttonlist[idx].btimer = btim;
+			buttonlist[idx].soundorg = (mobj_t *)&lines[linenum].frontsector->soundorg;
+			break;
+		    }
+		}
+	    }
+	    break;
+
 	  case tc_endspecials:
 	    return;	// end of list
 			
