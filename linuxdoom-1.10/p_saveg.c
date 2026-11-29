@@ -265,10 +265,12 @@ void P_ArchiveThinkers (void)
 //
 void P_UnArchiveThinkers (void)
 {
+    int			i;
     byte		tclass;
     thinker_t*		currentthinker;
     thinker_t*		next;
     mobj_t*		mobj;
+    sector_t*		sec;
     
     // remove all the current thinkers
     currentthinker = thinkercap.next;
@@ -282,6 +284,22 @@ void P_UnArchiveThinkers (void)
 	    Z_Free (currentthinker);
 
 	currentthinker = next;
+    }
+
+    // Clear all sector specialdata and active-arrays before
+    // resetting thinkers, so freed special thinkers do not
+    // leave dangling references that survive a reload.
+    for (i=0, sec = sectors ; i<numsectors ; i++,sec++)
+    {
+	sec->specialdata = NULL;
+    }
+    for (i = 0; i < MAXCEILINGS; i++)
+    {
+	activeceilings[i] = NULL;
+    }
+    for (i = 0; i < MAXPLATS; i++)
+    {
+	activeplats[i] = NULL;
     }
     P_InitThinkers ();
 	
@@ -300,6 +318,10 @@ void P_UnArchiveThinkers (void)
 	    memcpy (mobj, save_p, sizeof(*mobj));
 	    save_p += sizeof(*mobj);
 	    mobj->state = &states[(int)mobj->state];
+
+	    // Null out all cross-reference pointers that
+	    // cannot be meaningfully restored from raw save values.
+	    mobj->tracer = NULL;
 	    mobj->target = NULL;
 	    if (mobj->player)
 	    {
@@ -499,6 +521,14 @@ void P_UnArchiveSpecials (void)
 	    memcpy (ceiling, save_p, sizeof(*ceiling));
 	    save_p += sizeof(*ceiling);
 	    ceiling->sector = &sectors[(int)ceiling->sector];
+
+	    // Remove any previous thinker on this sector to prevent
+	    // duplicates when loading the same save consecutively.
+	    {
+		thinker_t* old = (thinker_t *)ceiling->sector->specialdata;
+		if (old && old->function.acv != (actionf_v)(-1))
+		    P_RemoveThinker (old);
+	    }
 	    ceiling->sector->specialdata = ceiling;
 
 	    if (ceiling->thinker.function.acp1)
@@ -514,6 +544,13 @@ void P_UnArchiveSpecials (void)
 	    memcpy (door, save_p, sizeof(*door));
 	    save_p += sizeof(*door);
 	    door->sector = &sectors[(int)door->sector];
+
+	    // Guard against duplicate special on reload.
+	    {
+		thinker_t* old = (thinker_t *)door->sector->specialdata;
+		if (old && old->function.acv != (actionf_v)(-1))
+		    P_RemoveThinker (old);
+	    }
 	    door->sector->specialdata = door;
 	    door->thinker.function.acp1 = (actionf_p1)T_VerticalDoor;
 	    P_AddThinker (&door->thinker);
@@ -525,6 +562,13 @@ void P_UnArchiveSpecials (void)
 	    memcpy (floor, save_p, sizeof(*floor));
 	    save_p += sizeof(*floor);
 	    floor->sector = &sectors[(int)floor->sector];
+
+	    // Guard against duplicate special on reload.
+	    {
+		thinker_t* old = (thinker_t *)floor->sector->specialdata;
+		if (old && old->function.acv != (actionf_v)(-1))
+		    P_RemoveThinker (old);
+	    }
 	    floor->sector->specialdata = floor;
 	    floor->thinker.function.acp1 = (actionf_p1)T_MoveFloor;
 	    P_AddThinker (&floor->thinker);
@@ -536,6 +580,13 @@ void P_UnArchiveSpecials (void)
 	    memcpy (plat, save_p, sizeof(*plat));
 	    save_p += sizeof(*plat);
 	    plat->sector = &sectors[(int)plat->sector];
+
+	    // Guard against duplicate special on reload.
+	    {
+		thinker_t* old = (thinker_t *)plat->sector->specialdata;
+		if (old && old->function.acv != (actionf_v)(-1))
+		    P_RemoveThinker (old);
+	    }
 	    plat->sector->specialdata = plat;
 
 	    if (plat->thinker.function.acp1)
