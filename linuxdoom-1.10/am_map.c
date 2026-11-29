@@ -282,6 +282,18 @@ static patch_t *marknums[10]; // numbers used for marking by the automap
 static mpoint_t markpoints[AM_NUMMARKPOINTS]; // where the points are
 static int markpointnum = 0; // next point to be assigned
 
+#define AM_SAVED_EPISODES 5
+#define AM_SAVED_MAPS     33
+
+typedef struct
+{
+    mpoint_t markpoints[AM_NUMMARKPOINTS];
+    int markpointnum;
+    boolean valid;
+} am_savedmarks_t;
+
+static am_savedmarks_t saved_marks[AM_SAVED_EPISODES][AM_SAVED_MAPS];
+
 static int followplayer = 1; // specifies whether to follow the player around
 
 static unsigned char cheat_amap_seq[] = { 0xb2, 0x26, 0x26, 0x2e, 0xff };
@@ -555,6 +567,42 @@ void AM_LevelInit(void)
 
 
 //
+// Save current automap marks for a given episode/map.
+//
+static void AM_saveMarksForLevel(int episode, int map)
+{
+    int i;
+    if (episode < 1 || episode >= AM_SAVED_EPISODES) return;
+    if (map < 1 || map >= AM_SAVED_MAPS) return;
+
+    for (i = 0; i < AM_NUMMARKPOINTS; i++)
+        saved_marks[episode][map].markpoints[i] = markpoints[i];
+    saved_marks[episode][map].markpointnum = markpointnum;
+    saved_marks[episode][map].valid = true;
+}
+
+//
+// Restore automap marks for a given episode/map.
+// If no saved marks exist, clears marks instead.
+//
+static void AM_restoreMarksForLevel(int episode, int map)
+{
+    int i;
+    if (episode < 1 || episode >= AM_SAVED_EPISODES) return;
+    if (map < 1 || map >= AM_SAVED_MAPS) return;
+
+    if (!saved_marks[episode][map].valid)
+    {
+        AM_clearMarks();
+        return;
+    }
+
+    for (i = 0; i < AM_NUMMARKPOINTS; i++)
+        markpoints[i] = saved_marks[episode][map].markpoints[i];
+    markpointnum = saved_marks[episode][map].markpointnum;
+}
+
+//
 //
 //
 void AM_Stop (void)
@@ -578,7 +626,15 @@ void AM_Start (void)
     stopped = false;
     if (lastlevel != gamemap || lastepisode != gameepisode)
     {
+        // Save marks for the level we are leaving
+        if (lastlevel != -1)
+            AM_saveMarksForLevel(lastepisode, lastlevel);
+
 	AM_LevelInit();
+
+        // Restore marks for the level we are entering
+        AM_restoreMarksForLevel(gameepisode, gamemap);
+
 	lastlevel = gamemap;
 	lastepisode = gameepisode;
     }
@@ -692,6 +748,10 @@ AM_Responder
 	    break;
 	  case AM_CLEARMARKKEY:
 	    AM_clearMarks();
+	    // Also invalidate saved marks for current level
+	    if (gameepisode >= 1 && gameepisode < AM_SAVED_EPISODES
+	        && gamemap >= 1 && gamemap < AM_SAVED_MAPS)
+	        saved_marks[gameepisode][gamemap].valid = false;
 	    plr->message = AMSTR_MARKSCLEARED;
 	    break;
 	  default:
@@ -1063,8 +1123,6 @@ AM_drawMline
 	AM_drawFline(&fl, color); // draws it on frame buffer using fb coords
 }
 
-
-
 //
 // Draws flat (floor/ceiling tile) aligned grid lines.
 //
@@ -1347,3 +1405,4 @@ void AM_Drawer (void)
     V_MarkRect(f_x, f_y, f_w, f_h);
 
 }
+
