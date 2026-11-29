@@ -252,6 +252,31 @@ void G_BuildTiccmd (ticcmd_t* cmd)
     cmd->consistancy = 
 	consistancy[consoleplayer][maketic%BACKUPTICS]; 
 
+    // Block player movement while the menu is active in a netgame.
+    // In single-player P_Ticker already skips when menuactive is set,
+    // but netgames cannot pause, so ticcmds are still built every frame.
+    // Without this guard, stale gamekeydown[] entries (e.g. from
+    // FocusOut losing KeyRelease events) leak movement into the
+    // first few tics after the menu closes.
+    if (menuactive && netgame)
+    {
+	// still allow special buttons (pause / save)
+	if (sendpause)
+	{
+	    sendpause = false;
+	    cmd->buttons = BT_SPECIAL | BTS_PAUSE;
+	}
+	if (sendsave)
+	{
+	    sendsave = false;
+	    cmd->buttons = BT_SPECIAL | BTS_SAVEGAME | (savegameslot<<BTS_SAVESHIFT);
+	}
+	memset (gamekeydown, 0, sizeof(gamekeydown));
+	mousex = mousey = 0;
+	turnheld = 0;
+	return;
+    }
+
  
     strafe = gamekeydown[key_strafe] || mousebuttons[mousebstrafe] 
 	|| joybuttons[joybstrafe]; 
