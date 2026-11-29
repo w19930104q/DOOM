@@ -122,11 +122,13 @@ void P_ArchiveWorld (void)
 	
     put = (short *)save_p;
     
-    // do sectors
+    // do sectors — save full 32‑bit floor/ceiling heights
     for (i=0, sec = sectors ; i<numsectors ; i++,sec++)
     {
-	*put++ = sec->floorheight >> FRACBITS;
-	*put++ = sec->ceilingheight >> FRACBITS;
+	*put++ = (short)(sec->floorheight >> FRACBITS);
+	*put++ = (short)(sec->floorheight);
+	*put++ = (short)(sec->ceilingheight >> FRACBITS);
+	*put++ = (short)(sec->ceilingheight);
 	*put++ = sec->floorpic;
 	*put++ = sec->ceilingpic;
 	*put++ = sec->lightlevel;
@@ -175,11 +177,15 @@ void P_UnArchiveWorld (void)
 	
     get = (short *)save_p;
     
-    // do sectors
+    // do sectors — restore full 32‑bit floor/ceiling heights
     for (i=0, sec = sectors ; i<numsectors ; i++,sec++)
     {
-	sec->floorheight = *get++ << FRACBITS;
-	sec->ceilingheight = *get++ << FRACBITS;
+	int fh_hi = *get++;
+	int fh_lo = *get++;
+	sec->floorheight = (fh_hi << FRACBITS) | (fh_lo & 0xFFFF);
+	int ch_hi = *get++;
+	int ch_lo = *get++;
+	sec->ceilingheight = (ch_hi << FRACBITS) | (ch_lo & 0xFFFF);
 	sec->floorpic = *get++;
 	sec->ceilingpic = *get++;
 	sec->lightlevel = *get++;
@@ -335,6 +341,7 @@ enum
     tc_flash,
     tc_strobe,
     tc_glow,
+    tc_button,
     tc_endspecials
 
 } specials_e;	
@@ -463,6 +470,25 @@ void P_ArchiveSpecials (void)
 	}
     }
 	
+    // save button list (switch timers)
+    {
+	int		k;
+	for (k = 0; k < MAXBUTTONS; k++)
+	{
+	    if (buttonlist[k].btimer)
+	    {
+		*save_p++ = tc_button;
+		*save_p++ = (byte)(buttonlist[k].line - lines);
+		*save_p++ = (byte)((buttonlist[k].line - lines) >> 8);
+		*save_p++ = (byte)buttonlist[k].where;
+		*save_p++ = (byte)buttonlist[k].btexture;
+		*save_p++ = (byte)(buttonlist[k].btexture >> 8);
+		*save_p++ = (byte)buttonlist[k].btimer;
+		*save_p++ = (byte)(buttonlist[k].btimer >> 8);
+	    }
+	}
+    }
+
     // add a terminating marker
     *save_p++ = tc_endspecials;	
 
@@ -482,7 +508,14 @@ void P_UnArchiveSpecials (void)
     lightflash_t*	flash;
     strobe_t*		strobe;
     glow_t*		glow;
+    int			i;
 	
+    // Clear active ceiling/plat arrays to prevent stale entries
+    // from P_SpawnSpecials or previous load cycles causing duplication.
+    for (i = 0; i < MAXCEILINGS; i++)
+	activeceilings[i] = NULL;
+    for (i = 0; i < MAXPLATS; i++)
+	activeplats[i] = NULL;
 	
     // read in saved thinkers
     while (1)
@@ -490,6 +523,31 @@ void P_UnArchiveSpecials (void)
 	tclass = *save_p++;
 	switch (tclass)
 	{
+	  case tc_button:
+	    {
+		int linenum = *save_p++;
+		linenum |= (*save_p++) << 8;
+		int where = *save_p++;
+		int btex = *save_p++;
+		btex |= (*save_p++) << 8;
+		int btim = *save_p++;
+		btim |= (*save_p++) << 8;
+		int idx;
+		for (idx = 0; idx < MAXBUTTONS; idx++)
+		{
+		    if (!buttonlist[idx].btimer)
+		    {
+			buttonlist[idx].line = &lines[linenum];
+			buttonlist[idx].where = (bwhere_e)where;
+			buttonlist[idx].btexture = btex;
+			buttonlist[idx].btimer = btim;
+			buttonlist[idx].soundorg = (mobj_t *)&lines[linenum].frontsector->soundorg;
+			break;
+		    }
+		}
+	    }
+	    break;
+
 	  case tc_endspecials:
 	    return;	// end of list
 			
@@ -499,6 +557,8 @@ void P_UnArchiveSpecials (void)
 	    memcpy (ceiling, save_p, sizeof(*ceiling));
 	    save_p += sizeof(*ceiling);
 	    ceiling->sector = &sectors[(int)ceiling->sector];
+	    if (ceiling->sector->specialdata)
+		ceiling->sector->specialdata = NULL;
 	    ceiling->sector->specialdata = ceiling;
 
 	    if (ceiling->thinker.function.acp1)
@@ -514,6 +574,8 @@ void P_UnArchiveSpecials (void)
 	    memcpy (door, save_p, sizeof(*door));
 	    save_p += sizeof(*door);
 	    door->sector = &sectors[(int)door->sector];
+	    if (door->sector->specialdata)
+		door->sector->specialdata = NULL;
 	    door->sector->specialdata = door;
 	    door->thinker.function.acp1 = (actionf_p1)T_VerticalDoor;
 	    P_AddThinker (&door->thinker);
@@ -525,6 +587,8 @@ void P_UnArchiveSpecials (void)
 	    memcpy (floor, save_p, sizeof(*floor));
 	    save_p += sizeof(*floor);
 	    floor->sector = &sectors[(int)floor->sector];
+	    if (floor->sector->specialdata)
+		floor->sector->specialdata = NULL;
 	    floor->sector->specialdata = floor;
 	    floor->thinker.function.acp1 = (actionf_p1)T_MoveFloor;
 	    P_AddThinker (&floor->thinker);
@@ -536,6 +600,8 @@ void P_UnArchiveSpecials (void)
 	    memcpy (plat, save_p, sizeof(*plat));
 	    save_p += sizeof(*plat);
 	    plat->sector = &sectors[(int)plat->sector];
+	    if (plat->sector->specialdata)
+		plat->sector->specialdata = NULL;
 	    plat->sector->specialdata = plat;
 
 	    if (plat->thinker.function.acp1)
@@ -551,6 +617,9 @@ void P_UnArchiveSpecials (void)
 	    memcpy (flash, save_p, sizeof(*flash));
 	    save_p += sizeof(*flash);
 	    flash->sector = &sectors[(int)flash->sector];
+	    if (flash->sector->specialdata)
+		flash->sector->specialdata = NULL;
+	    flash->sector->specialdata = flash;
 	    flash->thinker.function.acp1 = (actionf_p1)T_LightFlash;
 	    P_AddThinker (&flash->thinker);
 	    break;
@@ -561,6 +630,9 @@ void P_UnArchiveSpecials (void)
 	    memcpy (strobe, save_p, sizeof(*strobe));
 	    save_p += sizeof(*strobe);
 	    strobe->sector = &sectors[(int)strobe->sector];
+	    if (strobe->sector->specialdata)
+		strobe->sector->specialdata = NULL;
+	    strobe->sector->specialdata = strobe;
 	    strobe->thinker.function.acp1 = (actionf_p1)T_StrobeFlash;
 	    P_AddThinker (&strobe->thinker);
 	    break;
@@ -571,6 +643,9 @@ void P_UnArchiveSpecials (void)
 	    memcpy (glow, save_p, sizeof(*glow));
 	    save_p += sizeof(*glow);
 	    glow->sector = &sectors[(int)glow->sector];
+	    if (glow->sector->specialdata)
+		glow->sector->specialdata = NULL;
+	    glow->sector->specialdata = glow;
 	    glow->thinker.function.acp1 = (actionf_p1)T_Glow;
 	    P_AddThinker (&glow->thinker);
 	    break;
